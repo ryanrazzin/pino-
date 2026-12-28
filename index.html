@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What is Pino doing?</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #eef3ee; --ink: #1d2b26; --soft: #55665f; --line: #c9d5cd;
+    --mood: #b4541f; --energy: #1f7567;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14201c; --ink: #e6efe9; --soft: #9db0a7; --line: #33453e;
+      --mood: #ec935f; --energy: #5fc0ae;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 1rem/1.55 system-ui, sans-serif; overflow-wrap: anywhere;
+  }
+  main, footer { max-width: 38rem; margin: 0 auto; padding: 0 1.25rem; }
+  main { padding-top: 3rem; }
+  h1 { margin: 0; font-size: 1rem; font-weight: 600; color: var(--soft); }
+  #doing {
+    margin: .4rem 0 1.25rem; font: 2rem/1.2 Georgia, serif; text-wrap: balance;
+  }
+  #thought { margin: 0 0 1rem; font: italic 1.2rem/1.5 Georgia, serif; }
+  #words { margin: 0 0 1.75rem; color: var(--soft); }
+  .bar { display: grid; grid-template-columns: 4rem 1fr 3rem; gap: .75rem; align-items: center; margin: .6rem 0; }
+  .bar output { text-align: right; font-variant-numeric: tabular-nums; }
+  .track { position: relative; height: .75rem; border-radius: 1rem; background: var(--line); overflow: hidden; }
+  .fill { position: absolute; inset: 0 auto 0 0; width: 0; transition: width .6s; }
+  #mood .fill { background: var(--mood); }
+  #energy .fill { background: var(--energy); }
+  .track::after { content: ""; position: absolute; inset: 0 auto 0 50%; width: 2px; margin-left: -1px; background: var(--bg); }
+  .status { min-height: 1.5em; margin: 1rem 0 0; font-size: .875rem; color: var(--soft); }
+  h2 { margin: 2.5rem 0 .5rem; font-size: 1.15rem; }
+  ol { list-style: none; margin: 0; padding: 0; }
+  li { padding: .85rem 0; border-top: 1px solid var(--line); }
+  li p { margin: 0; }
+  li .why, li time { color: var(--soft); font-size: .9rem; }
+  footer { margin-top: 2rem; padding-bottom: 3rem; color: var(--soft); }
+  a { color: inherit; }
+  @media (prefers-reduced-motion: reduce) { .fill { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="label">Right now, Pino is</h1>
+  <p id="doing">…</p>
+  <p id="thought" hidden></p>
+  <p id="words" hidden></p>
+
+  <div class="bar" id="mood">
+    <span>Mood</span>
+    <div class="track" role="meter" aria-label="Mood" aria-valuemin="-1" aria-valuemax="1"><div class="fill"></div></div>
+    <output>–</output>
+  </div>
+  <div class="bar" id="energy">
+    <span>Energy</span>
+    <div class="track" role="meter" aria-label="Energy" aria-valuemin="-1" aria-valuemax="1"><div class="fill"></div></div>
+    <output>–</output>
+  </div>
+  <p class="status" id="now-status">Asking Pino…</p>
+
+  <h2>His last moves</h2>
+  <ol id="feed"></ol>
+  <p class="status" id="feed-status">Loading…</p>
+</main>
+<footer><a href="https://pinos.world">Pino, from pinos.world</a></footer>
+
+<script>
+const API = 'https://pinos.world/api/v1/';
+const $ = id => document.getElementById(id);
+const clock = iso => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+// API text is always written with textContent, never as HTML.
+function setText(id, text) {
+  $(id).textContent = text || '';
+  $(id).hidden = !text;
+}
+
+function setBar(id, value) {
+  const known = Number.isFinite(value);
+  const v = known ? Math.max(-1, Math.min(1, value)) : -1;
+  const track = $(id).querySelector('.track');
+  track.firstElementChild.style.width = (v + 1) * 50 + '%';   // -1..1 becomes 0..100%
+  $(id).querySelector('output').textContent = known ? v.toFixed(2) : '–';
+  if (known) track.setAttribute('aria-valuenow', v);
+  else track.removeAttribute('aria-valuenow');
+}
+
+function showNow(d) {
+  $('label').textContent = d.asleep ? 'Right now, Pino is asleep' : 'Right now, Pino is';
+  $('doing').textContent = d.doing || (d.asleep ? 'Sleeping' : 'Not saying');
+  setText('thought', d.thought && `“${d.thought}”`);
+  setText('words', d.feeling?.words);
+  setBar('mood', d.feeling?.mood);
+  setBar('energy', d.feeling?.energy);
+  $('now-status').textContent = `Updated ${clock(d.at)}`;
+}
+
+function showFeed(d) {
+  const items = d.entries.slice(0, 5).map(e => {
+    const li = document.createElement('li');
+    const add = (tag, text, cls) => {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      if (cls) el.className = cls;
+      li.append(el);
+    };
+    add('p', e.text);
+    if (e.why) add('p', `Why: ${e.why}`, 'why');
+    add('time', clock(e.at));
+    li.lastChild.dateTime = e.at;
+    return li;
+  });
+  $('feed').replaceChildren(...items);
+  $('feed-status').textContent = items.length ? '' : 'Nothing in his feed just now.';
+}
+
+async function load(path, show, statusId) {
+  try {
+    const res = await fetch(API + path, { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    show(await res.json());
+    return true;
+  } catch (err) {
+    console.warn(path, err);
+    $(statusId).textContent = 'Pino isn’t answering right now. Trying again in a minute.';
+    return false;
+  }
+}
+
+async function refresh() {
+  const ok = await Promise.all([
+    load('now', showNow, 'now-status'),
+    load('feed?limit=5', showFeed, 'feed-status'),
+  ]);
+  // Every 30 seconds; the docs ask for a minute's wait when he's down.
+  setTimeout(refresh, ok.every(Boolean) ? 30000 : 60000);
+}
+refresh();
+</script>
+</body>
+</html>
